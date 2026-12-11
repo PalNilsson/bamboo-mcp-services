@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.agents.document_monitor_agent.test_document_monitor_incremental import Env, _doc
+from .test_document_monitor_incremental import Env, _doc
 
 _LOGGER = "bamboo_mcp_services.agents.document_monitor_agent.agent"
 _SOURCE = str(Path("document_monitor_agent") / "agent.py")
