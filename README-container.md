@@ -164,11 +164,14 @@ mounted on the host after the container started is still visible inside it.
 `--stop-timeout 45` gives the supervisor its 30 s `stop_timeout_s` plus a
 margin before Docker sends SIGKILL.
 
-`--log-opt` bounds Docker's own copy of the logs, because every agent's
-console output reaches the container's stdout. The agents also write their own
-rotating files under `/data/bamboo/supervisor/logs/`, so each line is stored
-twice. Reducing what the agents print is planned for the next round of code
-changes.
+`--log-opt` bounds Docker's own copy of the logs. Every script's console
+output reaches the container's stdout, and each script also writes its own
+rotating file under `/data/bamboo/supervisor/logs/`. So that lines are not
+stored twice (S-33), a script that logs to a file prints only WARNING and above
+to the console. The supervisor itself still prints INFO, so `docker logs` shows
+when each script starts, exits and restarts, plus every warning and error. The
+detail is in the files. To see a script's INFO lines in `docker logs` as well,
+add `--console-level INFO` to its `command` in `supervisor-agent.yaml`.
 
 ### Verify
 

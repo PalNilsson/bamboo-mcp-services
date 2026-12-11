@@ -239,7 +239,24 @@ Loops indefinitely, calling `tick()` every `tick_interval_s` seconds. The BigPan
 | `--inter-queue-delay SECONDS` | *(from YAML)* | Override `inter_queue_delay_s` at runtime without editing the config file. Set to `0` to disable the delay entirely, e.g. during debugging |
 | `--max-queues N` | *(from YAML)* | Override `max_queues` at runtime. Set to `0` to process all available queues |
 | `--log-file PATH` | `ingestion-agent.log` | Rotating log file (10 MB × 5 backups). Pass `""` to disable file logging |
-| `--log-level LEVEL` | `INFO` | Minimum log level for both console and file output. One of `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--log-level LEVEL` | `INFO` | Minimum level written to the log file, and to the console when no file is open. One of `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--console-level LEVEL` | *(see text)* | Minimum level printed to the console. Default: `WARNING` while a log file is open, otherwise `--log-level` |
+
+### What the log shows
+
+- **One line per failed queue**, at WARNING: the HTTP status and BigPanDA's
+  own message (`queue BNL failed: HTTP 401 (No token provided)`), `HTML page`
+  when BigPanDA answered with a web page instead of JSON, or the exception type
+  and message for anything else. The traceback of a non-HTTP failure is logged
+  at DEBUG.
+- **One summary line per cycle**, for example
+  `cycle complete in 712s: ok=230 failed=6 (HTTP 503: 4, Timeout: 2)`. It is
+  INFO when every queue succeeded and WARNING otherwise.
+- **A cycle stops after 5 consecutive 401 or 403 responses**, with one ERROR
+  line saying the BigPanDA token is missing or invalid and how many queues were
+  not attempted. Any other result in between resets the count. The next cycle
+  tries again.
+- **The queue list** appears as a count at INFO and in full at DEBUG.
 
 ### Debugging tips
 

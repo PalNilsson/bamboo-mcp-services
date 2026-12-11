@@ -166,6 +166,7 @@ Options:
   -c, --config PATH     YAML config file (default: supervisor-agent.yaml)
   --log-file PATH       Rotating log file (default: supervisor-agent.log)
   --log-level LEVEL     DEBUG / INFO / WARNING / ERROR (default: INFO)
+  --console-level LEVEL Console threshold (default: same as --log-level)
   --once                Smoke test: start, check, run scheduled scripts once, stop
   --once-settle-s SECS  With --once: how long daemons run before the check (default: 15)
   --heartbeat-file PATH Heartbeat written after every tick (default: supervisor-heartbeat.json)

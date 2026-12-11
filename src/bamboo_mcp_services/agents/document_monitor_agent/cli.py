@@ -9,13 +9,19 @@ import signal
 import sys
 import warnings
 from collections.abc import Callable
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional
 
 from .agent import DocumentMonitorAgent
 from .embedder_langchain_hf import DummyEmbedder, LangchainHuggingFaceAdapter
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    LOG_LEVEL_CHOICES,
+    QUIET_LOGGERS,
+    LoggingSetup,
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,12 +121,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help=(
-            "Append log output to PATH in addition to stderr.  "
+            "Write log output to PATH.  While the file is open, the console "
+            "shows WARNING and above only (see --console-level).  "
             "The file and any missing parent directories are created "
             "automatically.  Uses a rotating file handler capped at "
             "10 MB per file with up to 5 backups."
         ),
     )
+    p.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=list(LOG_LEVEL_CHOICES),
+        help=(
+            "Minimum level written to the log file, and to the console when no "
+            "file is open; see --console-level (default: %(default)s)"
+        ),
+    )
+    add_console_level_argument(p)
     return p
 
 
@@ -221,40 +238,27 @@ def _build_embedder(model_path: str | None = None) -> LangchainHuggingFaceAdapte
     return adapter
 
 
-def _configure_logging(log_file: str | None, suppress_filter: logging.Filter) -> None:
-    """Attach a rotating file handler to the root logger if *log_file* is set.
+def _setup_logging(args: argparse.Namespace) -> LoggingSetup:
+    """Configure logging for document-monitor through the shared helper (S-33.5).
 
-    The handler mirrors the format used by the stream handler configured in
-    :func:`main` so that console and file output are identical.
-    :class:`_SuppressNameAtInfo` is applied to both handlers so INFO-level
-    records omit the logger hierarchy in both destinations.
-
-    The file and any missing parent directories are created automatically.
-    The handler rotates at 10 MB per file and retains up to 5 backups.
+    The shared format puts two spaces after the logger name; the old private
+    format had none, so WARNING lines ran the name into the message (S-33.4).
+    :class:`_SuppressNameAtInfo` still blanks the name at INFO.
 
     Args:
-        log_file: Filesystem path for the log file, or ``None`` to skip.
-        suppress_filter: Pre-constructed :class:`_SuppressNameAtInfo` instance
-            to attach to the new handler.
+        args: Parsed command line; uses ``log_file``, ``log_level`` and
+            ``console_level``.
+
+    Returns:
+        The levels and file actually in use.
     """
-    if log_file is None:
-        return
-
-    log_path = Path(log_file)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-
-    handler = RotatingFileHandler(
-        log_path,
-        maxBytes=10 * 1024 * 1024,  # 10 MB
-        backupCount=5,
-        encoding="utf-8",
+    return configure_logging(
+        args.log_file,
+        args.log_level,
+        console_level=args.console_level,
+        quiet_loggers=(*QUIET_LOGGERS, "huggingface_hub", "sentence_transformers"),
+        filters=(_SuppressNameAtInfo(),),
     )
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s%(message)s")
-    )
-    handler.addFilter(suppress_filter)
-    logging.getLogger().addHandler(handler)
-    logger.info("Log file: %s", log_path)
 
 
 def _build_agents(args: argparse.Namespace) -> list[DocumentMonitorAgent]:
@@ -404,18 +408,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s%(message)s",
-    )
-    _filter = _SuppressNameAtInfo()
-    for _h in logging.root.handlers:
-        _h.addFilter(_filter)
-    _configure_logging(getattr(args, "log_file", None), _filter)
+    _setup_logging(args)
     log_startup_banner(logger, "bamboo-document-monitor")
-
-    for _noisy in ("httpx", "httpcore", "huggingface_hub", "sentence_transformers"):
-        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
     _hf_hub_cache = os.path.expanduser("~/.cache/huggingface/hub")
     os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", _hf_hub_cache)

@@ -3,23 +3,22 @@ from __future__ import annotations
 
 import argparse
 import logging
-import logging.handlers
-import os
 import signal
 import sys
 import time
 from typing import Optional, Sequence
 
 from bamboo_mcp_services.agents.dashboard_agent.agent import DashboardAgent, DashboardConfig
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    QUIET_LOGGERS,
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
 
 logger = logging.getLogger(__name__)
 
-_LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s  %(message)s"
-_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 _DEFAULT_LOG_FILE = "dashboard-agent.log"
-_LOG_MAX_BYTES = 10 * 1024 * 1024
-_LOG_BACKUP_COUNT = 5
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,52 +80,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="Log level (default: %(default)s)",
+        help=(
+            "Minimum level written to the log file, and to the console when no "
+            "file is open; see --console-level (default: %(default)s)"
+        ),
     )
     p.add_argument(
         "--once",
         action="store_true",
         help="Start server, verify it is running, print URL, then exit.",
     )
+    add_console_level_argument(p)
     return p
-
-
-def _configure_logging(log_file: str, log_level: str) -> None:
-    """Configure root logger with console and optional rotating file handler.
-
-    Args:
-        log_file: Path for the rotating log file. Pass ``""`` to skip.
-        log_level: String log level, e.g. ``"INFO"``.
-    """
-    level = getattr(logging, log_level.upper(), logging.INFO)
-    formatter = logging.Formatter(fmt=_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT)
-
-    root = logging.getLogger()
-    root.setLevel(level)
-
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    console.setLevel(level)
-    root.addHandler(console)
-
-    if log_file and log_file != os.devnull:
-        try:
-            fh = logging.handlers.RotatingFileHandler(
-                log_file,
-                maxBytes=_LOG_MAX_BYTES,
-                backupCount=_LOG_BACKUP_COUNT,
-                encoding="utf-8",
-            )
-            fh.setFormatter(formatter)
-            fh.setLevel(level)
-            root.addHandler(fh)
-        except OSError as exc:
-            logging.getLogger(__name__).warning(
-                "Could not open log file %r: %s — file logging disabled.", log_file, exc
-            )
-
-    for _noisy in ("urllib3", "requests", "httpx", "httpcore", "uvicorn"):
-        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
 def _make_signal_handler(agent: DashboardAgent):
@@ -158,7 +123,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         Exit code (0 for success, 1 for error).
     """
     args = build_parser().parse_args(argv)
-    _configure_logging(args.log_file, args.log_level)
+    configure_logging(
+        args.log_file, args.log_level, console_level=args.console_level, quiet_loggers=(*QUIET_LOGGERS, "uvicorn"),
+    )
     log_startup_banner(logger, "bamboo-dashboard")
 
     config = DashboardConfig(

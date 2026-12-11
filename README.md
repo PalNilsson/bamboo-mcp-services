@@ -209,7 +209,7 @@ Key features:
 - Repeatable `--watch DIR COLLECTION` for multi-corpus ingestion in one invocation
 - Blue/green slot rotation — zero reader downtime during updates
 - `--model-path` for air-gapped machines (fatal on load failure, no silent `DummyEmbedder` fallback)
-- `--log-file PATH` — rotating log file (10 MB / 5 backups) alongside stderr
+- `--log-file PATH` — rotating log file (10 MB / 5 backups); while it is open the console shows warnings only
 - `--once` for one-shot runs; daemon mode with Ctrl-C / SIGTERM shutdown
 
 → [Full documentation](./README-document_monitor_agent.md)
@@ -222,6 +222,7 @@ Key features:
 - Configurable queue list, poll cycle (default: 30 min), and inter-queue delay
 - Bulk DataFrame inserts — handles 10k+ jobs per queue in under 2 seconds
 - Rotating log file, `--log-level DEBUG` support, clean Ctrl-C / SIGTERM shutdown
+- One warning line per failed queue and one summary line per cycle; stops a cycle after 5 consecutive 401/403 responses
 - `scripts/dump_ingestion_db.py` for inspecting the database from the command line
 
 → [Full documentation](./README-ingestion_agent.md)

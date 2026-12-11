@@ -213,7 +213,7 @@ bamboo-mcp-services/
 │  │  ├─ cric_agent/                   ← CRIC queuedata ingestion
 │  │  └─ dummy_agent/                  ← minimal no-op agent (template)
 │  └─ common/
-│     ├─ cli.py                        ← shared log_startup_banner() helper
+│     ├─ cli.py                        ← shared configure_logging() and log_startup_banner()
 │     ├─ panda/source.py               ← file/URL fetch with content hashing
 │     └─ storage/
 │        ├─ duckdb_store.py
@@ -434,14 +434,28 @@ This is implemented in `bamboo_mcp_services.common.cli.log_startup_banner()`.
 All CLI entry points call it — do the same when adding a new agent:
 
 ```python
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="bamboo-<agent-name>")
+    ...  # --log-file, --log-level, --once
+    add_console_level_argument(p)
+    return p
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    _configure_logging(args.log_file, args.log_level)
+    configure_logging(args.log_file, args.log_level, console_level=args.console_level)
     log_startup_banner(logger, "bamboo-<agent-name>")
     ...
 ```
+
+`configure_logging()` is the only logging setup (S-33.5): do not add a private
+copy.  With a log file open it prints WARNING and above to the console and
+keeps `--log-level` in the file.
 
 ---
 

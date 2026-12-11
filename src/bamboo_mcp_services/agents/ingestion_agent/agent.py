@@ -195,13 +195,14 @@ class IngestionAgent(Agent):
         if bpcfg.enabled:
             queues = self._resolve_queues()
             logger.info(
-                "IngestionAgent: BigPanda jobs fetcher enabled – queues=%s "
+                "IngestionAgent: BigPanda jobs fetcher enabled – queues=%d "
                 "cycle_interval=%ds inter_queue_delay=%ds retention_days=%s",
-                queues,
+                len(queues),
                 bpcfg.cycle_interval_s,
                 bpcfg.inter_queue_delay_s,
                 bpcfg.retention_days or "off",
             )
+            logger.debug("IngestionAgent: queues %s", queues)
             self._bpjobs_fetcher = BigPandaJobsFetcher(
                 conn=self.store._conn if self.store is not None else None,
                 queues=queues,

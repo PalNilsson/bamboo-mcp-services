@@ -33,13 +33,25 @@ With ``retention_days > 0``, every cycle starts by deleting rows whose
 each time BigPanda reports a job, so this removes jobs not seen for
 ``retention_days``.  DuckDB reuses the freed space but shrinks the file only
 when the free space is at its end; see ``scripts/compact_duckdb.py``.
+
+Output (S-33)
+-------------
+A failed queue is one WARNING line: the HTTP status and a short excerpt of
+the response for an HTTP error, the exception type and message otherwise
+(with the traceback at DEBUG).  Each cycle ends with one summary line,
+``ok=… failed=… (HTTP 401: …)``.  After :data:`AUTH_FAILURE_LIMIT`
+consecutive 401 or 403 responses the cycle stops with one ERROR line, since
+the remaining queues would only be rejected the same way.  The queue list is
+logged as a count at INFO and in full at DEBUG.
 """
 from __future__ import annotations
 
 import json
 import logging
 import time
+from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
@@ -69,6 +81,130 @@ RETENTION_TABLES: tuple[str, ...] = ("jobs", "selectionsummary", "errors_by_coun
 #: Timestamp format used for ``_fetched_utc`` values (naive UTC).
 _TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 
+#: HTTP statuses that mean BigPanDA rejected the request's credentials.
+AUTH_FAILURE_STATUSES: frozenset[int] = frozenset({401, 403})
+
+#: Consecutive credential rejections after which a cycle stops (S-33.2).
+AUTH_FAILURE_LIMIT: int = 5
+
+#: Longest response excerpt quoted in a failure line.
+_EXCERPT_CHARS = 120
+
+
+@dataclass
+class CycleSummary:
+    """What one polling cycle achieved, for its closing log line.
+
+    Attributes:
+        total: Queues the cycle set out to fetch.
+        ok: Queues fetched and persisted.
+        failures: Failed queues counted by failure kind, e.g. ``"HTTP 401"``.
+        not_attempted: Queues skipped because the cycle stopped early.
+        stopped_on_status: The HTTP status that stopped the cycle, if it did.
+    """
+
+    total: int
+    ok: int = 0
+    failures: Counter[str] = field(default_factory=Counter)
+    not_attempted: int = 0
+    stopped_on_status: Optional[int] = None
+
+    @property
+    def failed(self) -> int:
+        """Number of queues that failed."""
+        return sum(self.failures.values())
+
+    def describe(self) -> str:
+        """Render the counts as one line.
+
+        Returns:
+            For example ``"ok=3 failed=2 (HTTP 401: 2)"``, followed by
+            ``"not_attempted=N"`` when the cycle stopped early.
+        """
+        text = f"ok={self.ok} failed={self.failed}"
+        if self.failures:
+            kinds = ", ".join(f"{kind}: {n}" for kind, n in self.failures.most_common())
+            text += f" ({kinds})"
+        if self.not_attempted:
+            text += f" not_attempted={self.not_attempted}"
+        return text
+
+
+def http_status(exc: BaseException) -> Optional[int]:
+    """Return the HTTP status carried by *exc*, if it is an HTTP error.
+
+    Args:
+        exc: Exception raised while fetching a queue.
+
+    Returns:
+        The response's status code, or ``None`` for any other exception.
+    """
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code
+    return None
+
+
+def failure_kind(exc: BaseException) -> str:
+    """Classify a queue failure for the cycle summary.
+
+    Args:
+        exc: Exception raised while fetching or persisting a queue.
+
+    Returns:
+        ``"HTTP <status>"`` for an HTTP error, otherwise the exception's class
+        name.
+    """
+    status = http_status(exc)
+    return f"HTTP {status}" if status is not None else type(exc).__name__
+
+
+def _one_line(text: str, limit: int = _EXCERPT_CHARS) -> str:
+    """Collapse whitespace and truncate, so a message stays on one log line.
+
+    Args:
+        text: Any text.
+        limit: Maximum length of the result, before the ellipsis.
+
+    Returns:
+        The collapsed text, ending in ``…`` when it was cut.
+    """
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def response_excerpt(response: Optional[requests.Response]) -> str:
+    """Describe an error response's body in a few words.
+
+    BigPanDA explains a rejection in a short JSON body
+    (``{"error": "No token provided"}``); a redirect to its login page arrives
+    as HTML.  Quoting the first is what makes a 401 diagnosable from the log.
+
+    Args:
+        response: The error response, or ``None``.
+
+    Returns:
+        ``"HTML page"`` for an HTML body; the ``error`` or ``detail`` string of
+        a JSON object body; otherwise the body collapsed to one line and
+        truncated.  ``""`` when there is nothing to show.
+    """
+    if response is None:
+        return ""
+    try:
+        if "html" in response.headers.get("Content-Type", "").lower():
+            return "HTML page"
+        text = response.text or ""
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            for key in ("error", "detail"):
+                if isinstance(body.get(key), str):
+                    return _one_line(body[key])
+        return _one_line(text)
+    except Exception:  # noqa: BLE001 — a log excerpt must never raise
+        return ""
+
 
 class BigPandaJobsFetcher:
     """Downloads and persists BigPanda job data for a list of queues.
@@ -84,6 +220,8 @@ class BigPandaJobsFetcher:
         inter_queue_delay_s: Seconds to sleep between consecutive queue fetches.
         retention_days: Rows older than this are purged at the start of each
             cycle; ``0`` disables the purge.
+        last_cycle_summary: Counts from the most recent cycle, or ``None``
+            before the first one.
     """
 
     def __init__(
@@ -127,6 +265,7 @@ class BigPandaJobsFetcher:
         self.inter_queue_delay_s = inter_queue_delay_s
         self.retention_days = retention_days
         self._last_cycle_time: float = 0.0
+        self.last_cycle_summary: Optional[CycleSummary] = None
 
         # Ensure tables exist.
         with self._writer() as c:
@@ -159,9 +298,9 @@ class BigPandaJobsFetcher:
         if not force and (now - self._last_cycle_time) < self.cycle_interval_s:
             return False
 
-        logger.info(
-            "BigPandaJobsFetcher: starting cycle for queues %s", self.queues
-        )
+        logger.info("BigPandaJobsFetcher: starting cycle for %d queues", len(self.queues))
+        logger.debug("BigPandaJobsFetcher: queues %s", self.queues)
+        started = time.monotonic()
         fetched_utc = datetime.now(timezone.utc)
 
         if self.retention_days > 0:
@@ -173,13 +312,17 @@ class BigPandaJobsFetcher:
                 logger.exception("BigPandaJobsFetcher: retention purge failed")
 
         total = len(self.queues)
+        summary = CycleSummary(total=total)
+        consecutive_auth = 0
         for i, queue in enumerate(self.queues):
             logger.info(
                 "BigPandaJobsFetcher: processing queue %r (%d/%d)",
                 queue, i + 1, total,
             )
+            status: Optional[int] = None
             try:
                 self._fetch_and_persist(queue, fetched_utc)
+                summary.ok += 1
             except KeyboardInterrupt:
                 # User pressed Ctrl-C (or SIGINT arrived) — stop immediately.
                 raise
@@ -190,16 +333,24 @@ class BigPandaJobsFetcher:
                 # KeyboardInterrupt so the CLI shutdown path fires correctly.
                 if "interrupted" in str(exc).lower() and isinstance(exc.__context__, KeyboardInterrupt):
                     raise KeyboardInterrupt() from exc
-                logger.exception(
-                    "BigPandaJobsFetcher: failed to fetch queue %s", queue
-                )
+                status = self._record_failure(summary, queue, exc)
             except BaseException as exc:
                 if not isinstance(exc, Exception):
                     # SystemExit, GeneratorExit, etc. — always propagate.
                     raise
-                logger.exception(
-                    "BigPandaJobsFetcher: failed to fetch queue %s", queue
+                status = self._record_failure(summary, queue, exc)
+
+            consecutive_auth = consecutive_auth + 1 if status in AUTH_FAILURE_STATUSES else 0
+            if consecutive_auth >= AUTH_FAILURE_LIMIT:
+                summary.not_attempted = total - (i + 1)
+                summary.stopped_on_status = status
+                logger.error(
+                    "BigPandaJobsFetcher: %d consecutive queues rejected with HTTP %s — the "
+                    "BigPanDA token is missing or invalid.  Stopping this cycle; %d of %d "
+                    "queues not attempted.  The next cycle retries in %ds.",
+                    consecutive_auth, status, summary.not_attempted, total, self.cycle_interval_s,
                 )
+                break
 
             # Sleep between queues (skip after the last one, and skip entirely
             # in one-shot mode where the caller exits immediately after the cycle).
@@ -211,8 +362,45 @@ class BigPandaJobsFetcher:
                 )
 
         self._last_cycle_time = time.monotonic()
-        logger.info("BigPandaJobsFetcher: cycle complete")
+        self.last_cycle_summary = summary
+        # A stopped cycle always has failures, so failed alone decides the level.
+        logger.log(
+            logging.INFO if summary.failed == 0 else logging.WARNING,
+            "BigPandaJobsFetcher: cycle complete in %.0fs: %s",
+            self._last_cycle_time - started, summary.describe(),
+        )
         return True
+
+    def _record_failure(self, summary: CycleSummary, queue: str, exc: Exception) -> Optional[int]:
+        """Log one failed queue as a single WARNING line and count it.
+
+        An HTTP error is fully described by its status and response, so it
+        gets no traceback.  Anything else gets its traceback at DEBUG.
+
+        Args:
+            summary: The running cycle summary; its failure counts are updated.
+            queue: The queue that failed.
+            exc: What it failed with.
+
+        Returns:
+            The HTTP status, or ``None`` when *exc* is not an HTTP error.
+        """
+        status = http_status(exc)
+        summary.failures[failure_kind(exc)] += 1
+        if status is not None:
+            response = exc.response if isinstance(exc, requests.HTTPError) else None
+            excerpt = response_excerpt(response)
+            logger.warning(
+                "BigPandaJobsFetcher: queue %s failed: HTTP %d%s",
+                queue, status, f" ({excerpt})" if excerpt else "",
+            )
+        else:
+            logger.warning(
+                "BigPandaJobsFetcher: queue %s failed: %s: %s",
+                queue, type(exc).__name__, _one_line(str(exc), 300),
+            )
+            logger.debug("BigPandaJobsFetcher: traceback for queue %s", queue, exc_info=exc)
+        return status
 
     def _interruptible_sleep(self, seconds: int) -> None:
         """Sleep for *seconds* in short increments so Ctrl-C is responsive.

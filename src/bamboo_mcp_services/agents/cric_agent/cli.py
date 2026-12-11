@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import logging.handlers
-import os
 import signal
 import sys
 import time
@@ -12,20 +10,17 @@ import yaml
 from typing import Optional, Sequence
 
 from bamboo_mcp_services.agents.cric_agent.agent import CricAgent, CricAgentConfig
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
 
 logger = logging.getLogger(__name__)
-
-#: Log format shared by the console handler and the rotating file handler.
-_LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s  %(message)s"
-_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 #: Default log file path (relative to CWD; override with --log-file).
 _DEFAULT_LOG_FILE = "cric-agent.log"
 
-#: Rotating file handler limits — 10 MB per file, keep 5 backups.
-_LOG_MAX_BYTES = 10 * 1024 * 1024
-_LOG_BACKUP_COUNT = 5
 
 #: Default YAML config path.
 _DEFAULT_CONFIG = "src/bamboo_mcp_services/resources/config/cric-agent.yaml"
@@ -66,62 +61,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="Minimum log level for both console and file output (default: %(default)s)",
+        help=(
+            "Minimum level written to the log file, and to the console when no "
+            "file is open; see --console-level (default: %(default)s)"
+        ),
     )
     p.add_argument(
         "--once",
         action="store_true",
         help="Run a single tick then exit (useful for cron / one-shot invocations).",
     )
+    add_console_level_argument(p)
     return p
-
-
-def _configure_logging(log_file: str, log_level: str) -> None:
-    """Set up the root logger with a console handler and an optional rotating file handler.
-
-    Both handlers share the same format and level.  Third-party libraries that
-    produce noisy output at INFO are suppressed to WARNING.
-
-    Args:
-        log_file: Path for the rotating log file.  Pass ``""`` or
-            ``"/dev/null"`` to skip file logging.
-        log_level: String log level, e.g. ``"INFO"``.
-    """
-    level = getattr(logging, log_level.upper(), logging.INFO)
-    formatter = logging.Formatter(fmt=_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT)
-
-    root = logging.getLogger()
-    root.setLevel(level)
-
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    console.setLevel(level)
-    root.addHandler(console)
-
-    if log_file and log_file != os.devnull:
-        try:
-            fh = logging.handlers.RotatingFileHandler(
-                log_file,
-                maxBytes=_LOG_MAX_BYTES,
-                backupCount=_LOG_BACKUP_COUNT,
-                encoding="utf-8",
-            )
-            fh.setFormatter(formatter)
-            fh.setLevel(level)
-            root.addHandler(fh)
-            logging.getLogger(__name__).info(
-                "Logging to file: %s (max %d MB, %d backups)",
-                os.path.abspath(log_file),
-                _LOG_MAX_BYTES // (1024 * 1024),
-                _LOG_BACKUP_COUNT,
-            )
-        except OSError as exc:
-            logging.getLogger(__name__).warning(
-                "Could not open log file %r: %s — file logging disabled.", log_file, exc
-            )
-
-    for _noisy in ("urllib3", "requests", "httpx", "httpcore"):
-        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
 def _make_signal_handler(agent: CricAgent):
@@ -157,7 +108,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         Exit code (0 for success, 1 for error).
     """
     args = build_parser().parse_args(argv)
-    _configure_logging(args.log_file, args.log_level)
+    configure_logging(
+        args.log_file, args.log_level, console_level=args.console_level,
+    )
     log_startup_banner(logger, "bamboo-cric")
     logger.info("Starting (config=%s  data=%s)", args.config, args.data)
 

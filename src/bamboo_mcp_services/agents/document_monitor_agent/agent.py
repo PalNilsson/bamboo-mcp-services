@@ -228,13 +228,15 @@ class DocumentMonitorAgent(Agent):
         if prev_hash == h:
             return False, h, prev_chunk_ids
 
+        # Per-file lines are DEBUG (S-33.4): a full re-embed would otherwise
+        # print two lines per file.  The cycle summary stays at INFO.
         if prev_hash is None:
             if file_num and total:
-                LOG.info("New file detected (#%d/%d): %s", file_num, total, path_str)
+                LOG.debug("New file detected (#%d/%d): %s", file_num, total, path_str)
             else:
-                LOG.info("New file detected: %s", path_str)
+                LOG.debug("New file detected: %s", path_str)
         else:
-            LOG.info("File changed, re-ingesting: %s", path_str)
+            LOG.debug("File changed, re-ingesting: %s", path_str)
 
         return True, h, prev_chunk_ids
 
@@ -312,7 +314,7 @@ class DocumentMonitorAgent(Agent):
 
         self._last_processed_file = path_str
         self._last_error = None
-        LOG.info("Processed file %s -> chunks=%d", path_str, len(chunks))
+        LOG.debug("Processed file %s -> chunks=%d", path_str, len(chunks))
         return {"content_hash": h, "processed_ts": ts, "chunks": len(chunks), "chunk_ids": ids}
 
     def _plan_cycle(self, files: List[Path]) -> _CyclePlan:

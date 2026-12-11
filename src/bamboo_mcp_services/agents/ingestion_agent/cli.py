@@ -4,8 +4,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
-import logging.handlers
-import os
 import signal
 import sys
 import time
@@ -18,7 +16,11 @@ from bamboo_mcp_services.agents.ingestion_agent.agent import (
     SourceConfig,
     BigPandaJobsConfig,
 )
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
 from bamboo_mcp_services.agents.ingestion_agent.bigpanda_jobs_fetcher import (
     DEFAULT_QUEUES,
     DEFAULT_CYCLE_INTERVAL_S,
@@ -27,16 +29,8 @@ from bamboo_mcp_services.agents.ingestion_agent.bigpanda_jobs_fetcher import (
 
 logger = logging.getLogger(__name__)
 
-#: Log format used for both the console handler and the file handler.
-_LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s  %(message)s"
-_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
-
 #: Default log file path (relative to CWD; override with --log-file).
 _DEFAULT_LOG_FILE = "ingestion-agent.log"
-
-#: Rotating file handler limits — 10 MB per file, keep 5 backups.
-_LOG_MAX_BYTES = 10 * 1024 * 1024
-_LOG_BACKUP_COUNT = 5
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,7 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
         '--log-level',
         default='INFO',
         choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
-        help='Minimum log level for both console and file output (default: %(default)s)',
+        help=(
+            "Minimum level written to the log file, and to the console when no "
+            "file is open; see --console-level (default: %(default)s)"
+        ),
     )
     p.add_argument(
         '--once',
@@ -89,60 +86,8 @@ def build_parser() -> argparse.ArgumentParser:
              'value). Set to 0 to process all available queues. Useful for quick test runs '
              'when cric_path points to the full ~700-queue CRIC file.',
     )
+    add_console_level_argument(p)
     return p
-
-
-def _configure_logging(log_file: str, log_level: str) -> None:
-    """Set up the root logger with a console handler and an optional rotating file handler.
-
-    Both handlers share the same format and level.  Third-party libraries that
-    produce noisy output at INFO are suppressed to WARNING.
-
-    Args:
-        log_file: Path for the rotating log file.  Pass ``""`` or ``"/dev/null"``
-            to skip file logging.
-        log_level: String log level, e.g. ``"INFO"``.
-    """
-    level = getattr(logging, log_level.upper(), logging.INFO)
-
-    formatter = logging.Formatter(fmt=_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT)
-
-    root = logging.getLogger()
-    root.setLevel(level)
-
-    # Console handler — always present.
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    console.setLevel(level)
-    root.addHandler(console)
-
-    # Rotating file handler — optional.
-    if log_file and log_file != os.devnull:
-        try:
-            fh = logging.handlers.RotatingFileHandler(
-                log_file,
-                maxBytes=_LOG_MAX_BYTES,
-                backupCount=_LOG_BACKUP_COUNT,
-                encoding='utf-8',
-            )
-            fh.setFormatter(formatter)
-            fh.setLevel(level)
-            root.addHandler(fh)
-            # Log this after both handlers are attached so it appears in the file too.
-            logging.getLogger(__name__).info(
-                "Logging to file: %s (max %d MB, %d backups)",
-                os.path.abspath(log_file),
-                _LOG_MAX_BYTES // (1024 * 1024),
-                _LOG_BACKUP_COUNT,
-            )
-        except OSError as exc:
-            logging.getLogger(__name__).warning(
-                "Could not open log file %r: %s — file logging disabled.", log_file, exc
-            )
-
-    # Quiet down noisy third-party libraries.
-    for _noisy in ("urllib3", "requests", "httpx", "httpcore"):
-        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
 def _bigpanda_jobs_config_from_dict(cfg: dict) -> BigPandaJobsConfig:
@@ -198,7 +143,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         Exit code (0 for success, 1 for error).
     """
     args = build_parser().parse_args(argv)
-    _configure_logging(args.log_file, args.log_level)
+    configure_logging(
+        args.log_file, args.log_level, console_level=args.console_level,
+    )
     log_startup_banner(logger, "bamboo-ingestion")
     logger.info("Starting (config=%s)", args.config)
 
@@ -233,19 +180,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info(
         "Configuration: duckdb_path=%s  tick_interval=%.1fs  "
         "bigpanda_jobs.enabled=%s  bigpanda_jobs.cric_path=%s  "
-        "bigpanda_jobs.queues=%s  bigpanda_jobs.max_queues=%s  "
+        "bigpanda_jobs.queues=%d listed  bigpanda_jobs.max_queues=%s  "
         "bigpanda_jobs.cycle_interval=%ds  bigpanda_jobs.inter_queue_delay=%ds  "
         "bigpanda_jobs.retention_days=%s",
         duckdb_path,
         tick_interval_s,
         bpjobs_cfg.enabled,
         bpjobs_cfg.cric_path,
-        bpjobs_cfg.queues,
+        len(bpjobs_cfg.queues),
         bpjobs_cfg.max_queues if bpjobs_cfg.max_queues else "unlimited",
         bpjobs_cfg.cycle_interval_s,
         bpjobs_cfg.inter_queue_delay_s,
         bpjobs_cfg.retention_days or "off",
     )
+    logger.debug("bigpanda_jobs.queues: %s", bpjobs_cfg.queues)
 
     mac = IngestionAgentConfig(
         sources=sources,

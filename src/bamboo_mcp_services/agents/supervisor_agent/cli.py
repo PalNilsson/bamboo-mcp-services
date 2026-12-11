@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import logging.handlers
 import os
 import signal
 import sys
@@ -47,18 +46,18 @@ from bamboo_mcp_services.agents.supervisor_agent.scheduler import (
     MODE_DAEMON,
     MODE_SCHEDULED,
 )
-from bamboo_mcp_services.common.cli import log_startup_banner
+from bamboo_mcp_services.common.cli import (
+    add_console_level_argument,
+    configure_logging,
+    log_startup_banner,
+)
 
 logger = logging.getLogger(__name__)
 
 # ── Logging constants ──────────────────────────────────────────────────────────
 
-_LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s  %(message)s"
-_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 _DEFAULT_LOG_FILE = "supervisor-agent.log"
 _DEFAULT_HEARTBEAT_FILE = "supervisor-heartbeat.json"
-_LOG_MAX_BYTES = 10 * 1024 * 1024
-_LOG_BACKUP_COUNT = 5
 
 #: Default YAML config path.
 _DEFAULT_CONFIG = (
@@ -105,7 +104,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="Minimum log level (default: %(default)s)",
+        help=(
+            "Minimum level for the log file and the console; the console can be "
+            "raised with --console-level (default: %(default)s)"
+        ),
     )
     p.add_argument(
         "--once",
@@ -159,53 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Keep it several times the config's health_poll_interval_s."
         ),
     )
+    add_console_level_argument(p)
     return p
 
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
-
-def _configure_logging(log_file: str, log_level: str) -> None:
-    """Set up the root logger with a console handler and optional rotating file handler.
-
-    Args:
-        log_file: Rotating log file path.  ``""`` or ``"/dev/null"`` disables it.
-        log_level: String log level, e.g. ``"INFO"``.
-    """
-    level = getattr(logging, log_level.upper(), logging.INFO)
-    formatter = logging.Formatter(fmt=_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT)
-
-    root = logging.getLogger()
-    root.setLevel(level)
-
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    console.setLevel(level)
-    root.addHandler(console)
-
-    if log_file and log_file != os.devnull:
-        try:
-            fh = logging.handlers.RotatingFileHandler(
-                log_file,
-                maxBytes=_LOG_MAX_BYTES,
-                backupCount=_LOG_BACKUP_COUNT,
-                encoding="utf-8",
-            )
-            fh.setFormatter(formatter)
-            fh.setLevel(level)
-            root.addHandler(fh)
-            logging.getLogger(__name__).info(
-                "Logging to file: %s (max %d MB, %d backups)",
-                os.path.abspath(log_file),
-                _LOG_MAX_BYTES // (1024 * 1024),
-                _LOG_BACKUP_COUNT,
-            )
-        except OSError as exc:
-            logging.getLogger(__name__).warning(
-                "Could not open log file %r: %s — file logging disabled.", log_file, exc
-            )
-
-    for _noisy in ("urllib3", "requests", "httpx", "httpcore"):
-        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
 # ── Config loading ─────────────────────────────────────────────────────────────
@@ -414,7 +374,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.status:
         return _print_status(args.heartbeat_file, args.max_age)
 
-    _configure_logging(args.log_file, args.log_level)
+    configure_logging(
+        args.log_file, args.log_level, console_level=args.console_level, console_follows_log_level=True,
+    )
     log_startup_banner(logger, "bamboo-supervisor")
 
     logger.info("Starting (config=%s)", args.config)

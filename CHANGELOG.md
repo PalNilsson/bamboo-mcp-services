@@ -175,6 +175,36 @@ the script is report-only.
 
 ### Changed
 
+#### Less output: a log file gets INFO, the console gets WARNING (S-33)
+
+Under the supervisor every script's console output lands in one stream (the
+terminal, or `docker logs`), and each script also writes its own rotating
+file, so every line was stored twice and warnings were buried.
+
+- **One logging setup (S-33.5).**  `common/cli.py` has `configure_logging()`,
+  which replaces seven private copies.  When a script logs to a file, the file
+  keeps `--log-level` and the console shows WARNING and above.  Without a
+  file, or when the file cannot be opened, the console keeps `--log-level`.
+  Every script has a new `--console-level` that overrides this.  The
+  supervisor keeps INFO on the console, since its start, exit and restart
+  lines are the useful timeline in `docker logs`.  document-monitor gains
+  `--log-level`.
+- **Ingestion (S-33.1 – S-33.3).**  A failed queue is one WARNING line: the
+  HTTP status and BigPanDA's own message (`HTTP 401 (No token provided)`), or
+  the exception type and message, with the traceback at DEBUG.  Each cycle
+  ends with one line such as `cycle complete in 712s: ok=230 failed=6
+  (HTTP 503: 4, Timeout: 2)`, at INFO when clean and WARNING otherwise.  After
+  5 consecutive 401 or 403 responses the cycle stops with one ERROR line
+  saying the token is missing or invalid; the next cycle tries again.  This
+  replaces 236 failing requests, each with a traceback, over about 12
+  minutes.  The queue list in the configuration, "fetcher enabled" and
+  cycle-start lines is a count at INFO and the full list at DEBUG.
+- **document-monitor (S-33.4).**  "New file detected", "File changed,
+  re-ingesting" and "Processed file" are DEBUG.  The cycle summary, slot
+  swaps and "File removed" stay at INFO.  Its log format now uses the shared
+  one, which also fixes the missing separator between the logger name and
+  the message on WARNING lines.
+
 #### Supervisor dependency waits no longer block the loop (finding 6)
 
 `depends_on_file` used to be waited for with `time.sleep` inside the supervisor

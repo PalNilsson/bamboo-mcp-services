@@ -3,10 +3,10 @@
 Covers:
 - :func:`~bamboo_mcp_services.agents.document_monitor_agent.cli.build_parser`:
   default values, ``--log-file`` argument present and stored.
-- :func:`~bamboo_mcp_services.agents.document_monitor_agent.cli._configure_logging`:
-  no-op when *log_file* is ``None``; file handler added when *log_file* is set;
-  parent directories created automatically; correct formatter; ``_SuppressNameAtInfo``
-  attached to the file handler.
+- :func:`~bamboo_mcp_services.agents.document_monitor_agent.cli._setup_logging`:
+  document-monitor's use of the shared helper (S-33.5): console only without a
+  file; file plus a WARNING console with one; the separator after the logger
+  name (S-33.4); ``_SuppressNameAtInfo`` on both handlers.
 - :func:`~bamboo_mcp_services.agents.document_monitor_agent.cli._resolve_watches`:
   ``--watch`` pairs, legacy ``--dir``/``--collection`` deprecation, missing
   watch exits.
@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import warnings
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,16 +29,14 @@ import pytest
 from bamboo_mcp_services.agents.document_monitor_agent.cli import (
     _SuppressNameAtInfo,
     _checkpoint_path,
-    _configure_logging,
     _resolve_watches,
+    _setup_logging,
     build_parser,
 )
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s%(message)s"
 
 
 def _make_args(**kwargs) -> SimpleNamespace:
@@ -130,104 +129,87 @@ class TestSuppressNameAtInfo:
 
 
 # ===========================================================================
-# _configure_logging
+# _setup_logging (S-33.4, S-33.5)
 # ===========================================================================
 
 
-class TestConfigureLogging:
-    """_configure_logging must be a no-op when log_file is None and must
-    attach a RotatingFileHandler with the correct properties otherwise."""
+@pytest.fixture
+def clean_root():
+    """Remove the handlers the shared helper installs, before and after each test."""
+    root = logging.getLogger()
+    saved_level = root.level
 
-    def _root_file_handlers(self) -> list[RotatingFileHandler]:
-        return [
-            h for h in logging.getLogger().handlers
-            if isinstance(h, RotatingFileHandler)
-        ]
-
-    def _remove_file_handlers(self) -> None:
-        root = logging.getLogger()
-        for h in self._root_file_handlers():
+    def _strip() -> None:
+        for h in [h for h in root.handlers if getattr(h, "_bamboo_managed_handler", False)]:
             root.removeHandler(h)
             h.close()
 
-    def setup_method(self):
-        self._remove_file_handlers()
+    _strip()
+    yield root
+    _strip()
+    root.setLevel(saved_level)
 
-    def teardown_method(self):
-        self._remove_file_handlers()
 
-    def test_noop_when_log_file_is_none(self):
-        before = len(logging.getLogger().handlers)
-        _configure_logging(None, _SuppressNameAtInfo())
-        assert len(logging.getLogger().handlers) == before
+def _parse(*extra: str):
+    """Parse a minimal document-monitor command line plus *extra*."""
+    return build_parser().parse_args(["--watch", "/data/docs", "atlas_docs", *extra])
 
-    def test_adds_rotating_file_handler(self, tmp_path):
-        log_path = str(tmp_path / "test.log")
-        _configure_logging(log_path, _SuppressNameAtInfo())
-        handlers = self._root_file_handlers()
-        assert len(handlers) == 1
 
-    def test_file_is_created(self, tmp_path):
-        log_path = tmp_path / "test.log"
-        _configure_logging(str(log_path), _SuppressNameAtInfo())
-        # Emit a record so the handler actually opens the file.
-        logging.getLogger("test").info("hello")
-        assert log_path.exists()
+def _managed(root: logging.Logger) -> list[logging.Handler]:
+    return [h for h in root.handlers if getattr(h, "_bamboo_managed_handler", False)]
 
-    def test_parent_dirs_created_automatically(self, tmp_path):
-        nested = tmp_path / "a" / "b" / "c" / "monitor.log"
-        assert not nested.parent.exists()
-        _configure_logging(str(nested), _SuppressNameAtInfo())
-        assert nested.parent.exists()
 
-    def test_handler_uses_correct_format(self, tmp_path):
-        log_path = str(tmp_path / "fmt.log")
-        _configure_logging(log_path, _SuppressNameAtInfo())
-        handlers = self._root_file_handlers()
-        assert handlers[0].formatter._fmt == LOG_FORMAT
+class TestSetupLogging:
+    """document-monitor goes through the shared helper with its own filter."""
 
-    def test_handler_rotation_config(self, tmp_path):
-        log_path = str(tmp_path / "rotate.log")
-        _configure_logging(log_path, _SuppressNameAtInfo())
-        handler = self._root_file_handlers()[0]
-        assert handler.maxBytes == 10 * 1024 * 1024
-        assert handler.backupCount == 5
+    def test_defaults(self):
+        args = _parse()
+        assert args.log_level == "INFO"
+        assert args.console_level is None
 
-    def test_suppress_filter_attached_to_file_handler(self, tmp_path):
-        log_path = str(tmp_path / "filtered.log")
-        suppress = _SuppressNameAtInfo()
-        _configure_logging(log_path, suppress)
-        handler = self._root_file_handlers()[0]
-        assert suppress in handler.filters
+    def test_console_only_without_log_file(self, clean_root):
+        setup = _setup_logging(_parse())
+        assert setup.log_file is None
+        assert setup.console_level == logging.INFO
+        assert not any(isinstance(h, RotatingFileHandler) for h in _managed(clean_root))
 
-    def test_info_name_suppressed_in_file(self, tmp_path):
-        """INFO records written to the file must have a blank name field."""
-        log_path = tmp_path / "out.log"
-        _configure_logging(str(log_path), _SuppressNameAtInfo())
-        # Ensure root logger passes INFO records through (pytest sets it to WARNING).
-        root = logging.getLogger()
-        original_level = root.level
-        root.setLevel(logging.INFO)
-        try:
-            logging.getLogger("mymodule").info("test message")
-            for h in self._root_file_handlers():
-                h.flush()
-        finally:
-            root.setLevel(original_level)
-        content = log_path.read_text(encoding="utf-8")
-        # The logger name "mymodule" must NOT appear (was blanked by filter).
+    def test_log_file_lowers_console_to_warning(self, clean_root, tmp_path):
+        setup = _setup_logging(_parse("--log-file", str(tmp_path / "a" / "dm.log")))
+        assert setup.log_file == str(tmp_path / "a" / "dm.log")
+        assert setup.log_level == logging.INFO
+        assert setup.console_level == logging.WARNING
+
+    def test_filter_on_both_handlers(self, clean_root, tmp_path):
+        _setup_logging(_parse("--log-file", str(tmp_path / "dm.log")))
+        handlers = _managed(clean_root)
+        assert len(handlers) == 2
+        for h in handlers:
+            assert any(isinstance(f, _SuppressNameAtInfo) for f in h.filters)
+
+    def test_warning_line_separates_name_from_message(self, clean_root, tmp_path):
+        """S-33.4: the old format ran the logger name into the message."""
+        log_path = tmp_path / "dm.log"
+        _setup_logging(_parse("--log-file", str(log_path)))
+        logging.getLogger("mymodule").warning("something wrong")
+        for h in _managed(clean_root):
+            h.flush()
+        line = Path(log_path).read_text(encoding="utf-8").splitlines()[-1]
+        assert "mymodule  something wrong" in line
+
+    def test_info_name_suppressed_in_file(self, clean_root, tmp_path):
+        log_path = tmp_path / "dm.log"
+        _setup_logging(_parse("--log-file", str(log_path)))
+        logging.getLogger("mymodule").info("test message")
+        for h in _managed(clean_root):
+            h.flush()
+        content = Path(log_path).read_text(encoding="utf-8")
         assert "mymodule" not in content
         assert "test message" in content
 
-    def test_warning_name_preserved_in_file(self, tmp_path):
-        """WARNING+ records must keep their logger name in the file."""
-        log_path = tmp_path / "warn.log"
-        _configure_logging(str(log_path), _SuppressNameAtInfo())
-        logging.getLogger("mymodule").warning("something wrong")
-        for h in self._root_file_handlers():
-            h.flush()
-        content = log_path.read_text(encoding="utf-8")
-        assert "mymodule" in content
+    def test_model_libraries_quieted(self, clean_root):
+        _setup_logging(_parse())
+        for name in ("huggingface_hub", "sentence_transformers", "urllib3"):
+            assert logging.getLogger(name).level == logging.WARNING
 
 
 # ===========================================================================

@@ -216,8 +216,11 @@ bamboo-document-monitor \
 ```
 
 Stop with Ctrl-C or SIGTERM.  In daemon mode, ticks are issued in round-robin
-order across all watch pairs.  `--log-file` appends to the given path alongside
-stderr; the file is rotated automatically at 10 MB (5 backups kept).
+order across all watch pairs.  `--log-file` writes to the given path, which is
+rotated automatically at 10 MB (5 backups kept).  While the file is open the
+console shows WARNING and above only; `--console-level` changes that.  Per-file
+lines ("New file detected", "File changed, re-ingesting", "Processed file") are
+DEBUG; each cycle's summary line is INFO.
 
 ### Via module
 
@@ -490,7 +493,9 @@ conda activate bamboo-mcp-services
 | `--chunk-overlap` | `300` | Overlap between chunks |
 | `--model-path` | *(none)* | Absolute path to a local `sentence-transformers` model directory. When set, a load failure is fatal (no `DummyEmbedder` fallback). Required on air-gapped machines. |
 | `--once` | off | Run a single poll cycle then exit |
-| `--log-file` | *(none)* | Append log output to this file **in addition to** stderr. Parent directories are created automatically. Rotates at 10 MB with 5 backups. |
+| `--log-file` | *(none)* | Write log output to this file. Parent directories are created automatically. Rotates at 10 MB with 5 backups. While it is open, the console shows WARNING and above only. |
+| `--log-level` | `INFO` | Minimum level written to the log file, and to the console when no file is open. |
+| `--console-level` | *(see text)* | Minimum level printed to the console. Default: `WARNING` while a log file is open, otherwise `--log-level`. |
 
 ---
 
