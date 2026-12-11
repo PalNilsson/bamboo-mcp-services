@@ -114,6 +114,10 @@ versions in bamboo-mcp's environment. Both write files that bamboo-mcp reads.
 
 ## Stage A: aipanda033
 
+Day-to-day operation (status, logs, start and stop, updating to a new image,
+rolling back) is in [RUNBOOK-container.md](./RUNBOOK-container.md). This
+section records how Stage A was first set up.
+
 ### Prerequisites
 
 - **Docker access.** As root, aipanda033 has Docker Engine with buildx.

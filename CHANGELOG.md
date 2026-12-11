@@ -173,6 +173,14 @@ every hour, and in `pyproject.toml` as `bamboo-core-reaper`.
 pressure threshold with reclaimable space found — the actionable signal while
 the script is report-only.
 
+#### `RUNBOOK-container.md`
+
+How to operate the image on aipanda033: check status and logs, start, stop
+and restart, change the configuration, update to a new image after a code
+change (build, smoke test, switch, push, clean up), roll back, run one script
+by hand, check the vector store, and fix common problems.  All commands are
+complete as written.
+
 ### Changed
 
 #### Less output: a log file gets INFO, the console gets WARNING (S-33)
