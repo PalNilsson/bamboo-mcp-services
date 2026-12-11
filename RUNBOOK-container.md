@@ -41,6 +41,7 @@ COMMON=(
   -v /data/bamboo:/data/bamboo
   -v /tmp/bamboo:/tmp/bamboo
   --mount type=bind,source=/cvmfs,target=/cvmfs,readonly,bind-propagation=rslave
+  --mount type=bind,source=/etc/bamboo/secrets,target=/run/secrets/bamboo,readonly   # the BigPanDA token
 )
 LONG_RUNNING=(--restart unless-stopped --stop-timeout 45 --log-opt max-size=50m --log-opt max-file=3)
 RUNNING_TAG=$(docker inspect -f '{{.Config.Image}}' bamboo-services 2>/dev/null); echo "running: ${RUNNING_TAG:-none}"
